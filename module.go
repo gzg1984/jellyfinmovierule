@@ -43,6 +43,177 @@ type Baseline struct {
 	Interpretation        string               `json:"interpretation"`
 }
 
+type folderInspectionContext struct {
+	folderName string
+	videoFiles []string
+	hasNFO     bool
+	preview    *MovieFolderPreview
+}
+
+type planContext struct {
+	root     string
+	baseline Baseline
+	plan     *destinationrules.Plan
+}
+
+type folderPlanContext struct {
+	planContext *planContext
+	folder      MovieFolderPreview
+	folderPath  string
+	folderName  string
+}
+
+type folderInspectionRule struct {
+	name  string
+	apply func(*folderInspectionContext)
+}
+
+type rootPlanRule struct {
+	name  string
+	apply func(*planContext)
+}
+
+type folderPlanRule struct {
+	name  string
+	apply func(*folderPlanContext)
+}
+
+type posterRule struct {
+	name    string
+	matches func(stem, folderName string, videoStems map[string]struct{}) bool
+}
+
+// ruleRegistry keeps supported extensions and each rule stage in explicit registration order.
+type ruleRegistry struct {
+	videoExtensions  []string
+	posterExtensions []string
+	folderInspection []folderInspectionRule
+	rootPlan         []rootPlanRule
+	folderPlan       []folderPlanRule
+	posterSelection  []posterRule
+}
+
+func (registry *ruleRegistry) registerVideoExtension(extension string) {
+	registry.videoExtensions = append(registry.videoExtensions, extension)
+}
+
+func (registry *ruleRegistry) registerPosterExtension(extension string) {
+	registry.posterExtensions = append(registry.posterExtensions, extension)
+}
+
+func (registry *ruleRegistry) registerFolderInspectionRule(rule folderInspectionRule) {
+	registry.folderInspection = append(registry.folderInspection, rule)
+}
+
+func (registry *ruleRegistry) registerRootPlanRule(rule rootPlanRule) {
+	registry.rootPlan = append(registry.rootPlan, rule)
+}
+
+func (registry *ruleRegistry) registerFolderPlanRule(rule folderPlanRule) {
+	registry.folderPlan = append(registry.folderPlan, rule)
+}
+
+func (registry *ruleRegistry) registerPosterRule(rule posterRule) {
+	registry.posterSelection = append(registry.posterSelection, rule)
+}
+
+func newRuleRegistry() ruleRegistry {
+	var registry ruleRegistry
+	for _, extension := range []string{".mp4", ".mov", ".mkv", ".avi", ".webm", ".wmv", ".rmvb", ".rm"} {
+		registry.registerVideoExtension(extension)
+	}
+	for _, extension := range []string{".jpg", ".jpeg", ".png", ".webp"} {
+		registry.registerPosterExtension(extension)
+	}
+	registry.registerFolderInspectionRule(folderInspectionRule{
+		name: "movie-filename-match",
+		apply: func(context *folderInspectionContext) {
+			for _, video := range context.videoFiles {
+				stem := strings.TrimSuffix(video, filepath.Ext(video))
+				if !movieFilenameMatches(context.folderName, stem) {
+					context.preview.Status = "review"
+					context.preview.Issues = append(context.preview.Issues,
+						fmt.Sprintf("影片文件 %q 未符合目录基名 %q", video, context.folderName))
+				}
+			}
+		},
+	})
+	registry.registerFolderInspectionRule(folderInspectionRule{
+		name: "episode-layout",
+		apply: func(context *folderInspectionContext) {
+			for _, video := range context.videoFiles {
+				stem := strings.TrimSuffix(video, filepath.Ext(video))
+				if episodeFilename.MatchString(stem) {
+					context.preview.Status = "unsupported"
+					context.preview.Issues = append(context.preview.Issues,
+						"检测到疑似连续剧集命名；Jellyfin 电影目录适配包不处理季集结构")
+					return
+				}
+			}
+		},
+	})
+	registry.registerFolderInspectionRule(folderInspectionRule{
+		name: "nfo-companion",
+		apply: func(context *folderInspectionContext) {
+			if !context.hasNFO {
+				context.preview.Issues = append(context.preview.Issues, "目录中未发现 NFO 伴随文件")
+			}
+		},
+	})
+	registry.registerRootPlanRule(rootPlanRule{
+		name:  "root-video-files",
+		apply: proposeRootVideoMoves,
+	})
+	registry.registerFolderPlanRule(folderPlanRule{
+		name:  "unsupported-episode-files",
+		apply: retainUnsupportedEpisodeFiles,
+	})
+	registry.registerFolderPlanRule(folderPlanRule{
+		name:  "movie-filename-mismatch",
+		apply: proposeMovieFilenameRepairs,
+	})
+	registry.registerPosterRule(posterRule{
+		name: "poster",
+		matches: func(stem, _ string, _ map[string]struct{}) bool {
+			return stem == "poster"
+		},
+	})
+	registry.registerPosterRule(posterRule{
+		name: "folder",
+		matches: func(stem, _ string, _ map[string]struct{}) bool {
+			return stem == "folder"
+		},
+	})
+	registry.registerPosterRule(posterRule{
+		name: "cover",
+		matches: func(stem, _ string, _ map[string]struct{}) bool {
+			return stem == "cover"
+		},
+	})
+	registry.registerPosterRule(posterRule{
+		name: "movie",
+		matches: func(stem, _ string, _ map[string]struct{}) bool {
+			return stem == "movie"
+		},
+	})
+	registry.registerPosterRule(posterRule{
+		name: "folder-name",
+		matches: func(stem, folderName string, _ map[string]struct{}) bool {
+			return strings.EqualFold(stem, folderName)
+		},
+	})
+	registry.registerPosterRule(posterRule{
+		name: "video-name",
+		matches: func(stem, _ string, videoStems map[string]struct{}) bool {
+			_, exists := videoStems[stem]
+			return exists
+		},
+	})
+	return registry
+}
+
+var builtInRules = newRuleRegistry()
+
 func New() destinationrules.Module {
 	return Module{}
 }
@@ -82,76 +253,20 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 	}
 
 	plan := destinationrules.Plan{Items: []destinationrules.PlanItem{}}
-	addItem := func(item destinationrules.PlanItem) {
-		plan.Items = append(plan.Items, item)
+	context := &planContext{root: root, baseline: baseline, plan: &plan}
+	for _, rule := range builtInRules.rootPlan {
+		rule.apply(context)
 	}
-	addMoveItem := func(source, proposedPath, reason, title string) {
-		addItem(destinationrules.PlanItem{
-			Source:       source,
-			CurrentPath:  source,
-			ProposedPath: proposedPath,
-			Reason:       reason,
-			Status:       destinationrules.PlanItemStatusProposed,
-			Actions: []destinationrules.Action{{
-				Type:        destinationrules.ActionTypeMove,
-				Title:       title,
-				Details:     reason,
-				Source:      source,
-				Destination: proposedPath,
-			}},
-		})
-	}
-
-	for _, filename := range baseline.RootVideoFiles {
-		source := filepath.Join(root, filename)
-		stem := strings.TrimSuffix(filename, filepath.Ext(filename))
-		if episodeFilename.MatchString(stem) {
-			addItem(destinationrules.PlanItem{
-				Source:      source,
-				CurrentPath: source,
-				Reason:      "根目录视频疑似为连续剧集；电影适配包不自动修改。",
-				Status:      destinationrules.PlanItemStatusUnsupported,
-			})
-			continue
-		}
-		proposedPath := filepath.Join(root, stem, filename)
-		reason := "根目录视频建议移入以文件名为基名的独立电影目录；请确认该文件确为电影。"
-		addMoveItem(source, proposedPath, reason, "移入独立电影目录")
-	}
-
 	for _, folder := range baseline.MovieFolders {
 		folderPath := filepath.Join(root, filepath.FromSlash(folder.RelativePath))
-		folderName := filepath.Base(folderPath)
-		if folder.Status == "unsupported" {
-			for _, filename := range folder.VideoFiles {
-				source := filepath.Join(folderPath, filename)
-				addItem(destinationrules.PlanItem{
-					Source:      source,
-					CurrentPath: source,
-					Reason:      "检测到疑似连续剧集命名；电影适配包不自动修改季集结构。",
-					Status:      destinationrules.PlanItemStatusUnsupported,
-				})
-			}
-			continue
+		folderContext := &folderPlanContext{
+			planContext: context,
+			folder:      folder,
+			folderPath:  folderPath,
+			folderName:  filepath.Base(folderPath),
 		}
-		for _, filename := range folder.VideoFiles {
-			stem := strings.TrimSuffix(filename, filepath.Ext(filename))
-			if movieFilenameMatches(folderName, stem) {
-				continue
-			}
-			source := filepath.Join(folderPath, filename)
-			reason := fmt.Sprintf("影片名与父目录基名不一致；Jellyfin 电影目录约定要求文件名以 %q 为基名。", folderName)
-			if len(folder.VideoFiles) != 1 {
-				addItem(destinationrules.PlanItem{
-					Source:      source,
-					CurrentPath: source,
-					Reason:      reason + "同目录包含多个视频，无法安全推断版本命名，需人工判断。",
-					Status:      destinationrules.PlanItemStatusManual,
-				})
-				continue
-			}
-			proposedPath := filepath.Join(folderPath, folderName+filepath.Ext(filename))
-			addMoveItem(source, proposedPath, reason, "修正影片文件名")
+		for _, rule := range builtInRules.folderPlan {
+			rule.apply(folderContext)
 		}
 	}
 
@@ -175,6 +290,86 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 		plan.Notes = append(plan.Notes, fmt.Sprintf("%d 个项目疑似连续剧集，不属于 Jellyfin 电影适配包，不会生成移动操作。", unsupportedCount))
 	}
 	return plan, nil
+}
+
+func (context *planContext) addItem(item destinationrules.PlanItem) {
+	context.plan.Items = append(context.plan.Items, item)
+}
+
+func (context *planContext) addMoveItem(source, proposedPath, reason, title string) {
+	context.addItem(destinationrules.PlanItem{
+		Source:       source,
+		CurrentPath:  source,
+		ProposedPath: proposedPath,
+		Reason:       reason,
+		Status:       destinationrules.PlanItemStatusProposed,
+		Actions: []destinationrules.Action{{
+			Type:        destinationrules.ActionTypeMove,
+			Title:       title,
+			Details:     reason,
+			Source:      source,
+			Destination: proposedPath,
+		}},
+	})
+}
+
+func proposeRootVideoMoves(context *planContext) {
+	for _, filename := range context.baseline.RootVideoFiles {
+		source := filepath.Join(context.root, filename)
+		stem := strings.TrimSuffix(filename, filepath.Ext(filename))
+		if episodeFilename.MatchString(stem) {
+			context.addItem(destinationrules.PlanItem{
+				Source:      source,
+				CurrentPath: source,
+				Reason:      "根目录视频疑似为连续剧集；电影适配包不自动修改。",
+				Status:      destinationrules.PlanItemStatusUnsupported,
+			})
+			continue
+		}
+		proposedPath := filepath.Join(context.root, stem, filename)
+		reason := "根目录视频建议移入以文件名为基名的独立电影目录；请确认该文件确为电影。"
+		context.addMoveItem(source, proposedPath, reason, "移入独立电影目录")
+	}
+}
+
+func retainUnsupportedEpisodeFiles(context *folderPlanContext) {
+	if context.folder.Status != "unsupported" {
+		return
+	}
+	for _, filename := range context.folder.VideoFiles {
+		source := filepath.Join(context.folderPath, filename)
+		context.planContext.addItem(destinationrules.PlanItem{
+			Source:      source,
+			CurrentPath: source,
+			Reason:      "检测到疑似连续剧集命名；电影适配包不自动修改季集结构。",
+			Status:      destinationrules.PlanItemStatusUnsupported,
+		})
+	}
+}
+
+func proposeMovieFilenameRepairs(context *folderPlanContext) {
+	if context.folder.Status == "unsupported" {
+		return
+	}
+	for _, filename := range context.folder.VideoFiles {
+		stem := strings.TrimSuffix(filename, filepath.Ext(filename))
+		if movieFilenameMatches(context.folderName, stem) {
+			continue
+		}
+		source := filepath.Join(context.folderPath, filename)
+		reason := fmt.Sprintf("影片名与父目录基名不一致；Jellyfin 电影目录约定要求文件名以 %q 为基名。", context.folderName)
+		if len(context.folder.VideoFiles) != 1 {
+			context.planContext.addItem(destinationrules.PlanItem{
+				Source:      source,
+				CurrentPath: source,
+				Reason:      reason + "同目录包含多个视频，无法安全推断版本命名，需人工判断。",
+				Status:      destinationrules.PlanItemStatusManual,
+			})
+			continue
+		}
+		proposedPath := filepath.Join(context.folderPath, context.folderName+filepath.Ext(filename))
+		context.planContext.addMoveItem(source, proposedPath, reason, "修正影片文件名")
+	}
 }
 
 func (Module) FindPosterFile(moviePath, relativePath string, rawBaseline json.RawMessage) (string, error) {
@@ -297,23 +492,14 @@ func inspectDirectory(root string) (Baseline, error) {
 		}
 		sort.Strings(preview.VideoFiles)
 		preview.PosterFile = selectPosterFile(folderName, preview.VideoFiles, content.posterFiles)
-		containsEpisodeName := false
-		for _, video := range preview.VideoFiles {
-			stem := strings.TrimSuffix(video, filepath.Ext(video))
-			if episodeFilename.MatchString(stem) {
-				containsEpisodeName = true
-			}
-			if !movieFilenameMatches(folderName, stem) {
-				preview.Status = "review"
-				preview.Issues = append(preview.Issues, fmt.Sprintf("影片文件 %q 未符合目录基名 %q", video, folderName))
-			}
+		context := &folderInspectionContext{
+			folderName: folderName,
+			videoFiles: preview.VideoFiles,
+			hasNFO:     content.hasNFO,
+			preview:    &preview,
 		}
-		if containsEpisodeName {
-			preview.Status = "unsupported"
-			preview.Issues = append(preview.Issues, "检测到疑似连续剧集命名；Jellyfin 电影目录适配包不处理季集结构")
-		}
-		if !content.hasNFO {
-			preview.Issues = append(preview.Issues, "目录中未发现 NFO 伴随文件")
+		for _, rule := range builtInRules.folderInspection {
+			rule.apply(context)
 		}
 		if preview.Status == "candidate" {
 			candidateCount++
@@ -329,21 +515,20 @@ func inspectDirectory(root string) (Baseline, error) {
 }
 
 func isVideoFile(filename string) bool {
-	switch strings.ToLower(filepath.Ext(filename)) {
-	case ".mp4", ".mov", ".mkv", ".avi", ".webm", ".wmv", ".rmvb", ".rm":
-		return true
-	default:
-		return false
+	return hasRegisteredExtension(filepath.Ext(filename), builtInRules.videoExtensions)
+}
+
+func hasRegisteredExtension(extension string, registered []string) bool {
+	for _, candidate := range registered {
+		if strings.EqualFold(extension, candidate) {
+			return true
+		}
 	}
+	return false
 }
 
 func isSupportedPosterImage(filename string) bool {
-	switch strings.ToLower(filepath.Ext(filename)) {
-	case ".jpg", ".jpeg", ".png", ".webp":
-		return true
-	default:
-		return false
-	}
+	return hasRegisteredExtension(filepath.Ext(filename), builtInRules.posterExtensions)
 }
 
 func selectPosterFile(folderName string, videoFiles, imageFiles []string) string {
@@ -352,33 +537,21 @@ func selectPosterFile(folderName string, videoFiles, imageFiles []string) string
 	}
 	sort.Strings(imageFiles)
 	bestName := ""
-	bestPriority := 100
+	bestPriority := len(builtInRules.posterSelection)
 	videoStems := make(map[string]struct{}, len(videoFiles))
 	for _, video := range videoFiles {
 		videoStems[strings.ToLower(strings.TrimSuffix(video, filepath.Ext(video)))] = struct{}{}
 	}
 	for _, image := range imageFiles {
 		stem := strings.ToLower(strings.TrimSuffix(image, filepath.Ext(image)))
-		priority := 100
-		switch stem {
-		case "poster":
-			priority = 0
-		case "folder":
-			priority = 1
-		case "cover":
-			priority = 2
-		case "movie":
-			priority = 3
-		default:
-			if strings.EqualFold(stem, folderName) {
-				priority = 4
-			} else if _, exists := videoStems[stem]; exists {
-				priority = 5
+		for priority, rule := range builtInRules.posterSelection {
+			if rule.matches(stem, folderName, videoStems) {
+				if priority < bestPriority {
+					bestPriority = priority
+					bestName = image
+				}
+				break
 			}
-		}
-		if priority < bestPriority {
-			bestPriority = priority
-			bestName = image
 		}
 	}
 	return bestName

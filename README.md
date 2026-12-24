@@ -15,3 +15,15 @@ The package implements [`github.com/gzg1984/destination-rule-protocol`](https://
 - Poster preference is `poster`, `folder`, `cover`, `movie`, folder-name match, then video-name match.
 
 `BuildPlan` only returns proposals. The caller validates every proposed path, blocks conflicts, assigns persistent IDs, and requires explicit user confirmation before execution.
+
+## Internal rule organization
+
+The package keeps its rules in the private `ruleRegistry`, built by `newRuleRegistry`. This is an internal organization mechanism; callers still use the same `destination-rule-protocol` module interface and do not register modules or rules.
+
+Supported video and poster-image extensions are registered in `newRuleRegistry` too. Rules run in explicit slice-registration order through separate stages:
+
+1. Folder inspection sets the folder status and appends issues. Filename mismatches run before episode detection, which can override the status to `unsupported`; the missing-NFO issue is appended last.
+2. Plan generation processes root videos first, then applies the folder plan rules to each folder. Unsupported episode handling precedes filename repair, which skips unsupported folders.
+3. Poster selection uses its registered priority order: `poster`, `folder`, `cover`, `movie`, folder-name match, then video-name match. Unrecognized images are ignored, and ties retain the first filename in sorted order.
+
+To add or change an internal rule, register its extension or named handler in `newRuleRegistry` in the intended stage and position. Each rule stage is iterated in registration order; there is no map-based ordering. Keep the stage boundary and execution order in mind when adding a rule, and add tests for both its result and any ordering or protocol behavior it affects.
