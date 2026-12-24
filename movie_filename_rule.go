@@ -79,9 +79,9 @@ func directoryNFOStatus(directory string) (hasValidMovieNFO, hasNonMovieNFO bool
 	return hasValidMovieNFO, hasNonMovieNFO, nil
 }
 
-func proposeMovieFilenameRepairs(context *folderPlanContext) {
+func proposeMovieFilenameRepairs(context *folderPlanContext) error {
 	if context.folder.Status == "unsupported" || context.hasValidMovieNFO || context.hasNonMovieNFO {
-		return
+		return nil
 	}
 	for _, filename := range context.folder.VideoFiles {
 		stem := strings.TrimSuffix(filename, filepath.Ext(filename))
@@ -102,6 +102,7 @@ func proposeMovieFilenameRepairs(context *folderPlanContext) {
 		proposedPath := filepath.Join(context.folderPath, context.folderName+filepath.Ext(filename))
 		context.planContext.addMoveItem(source, proposedPath, reason, "修正影片文件名")
 	}
+	return nil
 }
 
 func movieFilenameMatches(folderName, videoStem string) bool {

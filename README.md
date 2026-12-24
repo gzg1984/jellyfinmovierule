@@ -13,11 +13,13 @@ The package implements [`github.com/gzg1984/destination-rule-protocol`](https://
 - Root-level videos may be proposed for a new folder named after the video.
 - Episode-like names are marked unsupported by this movie-only pack and are never given automatic move actions.
 - Missing NFO files are reported as issues, but do not alone prevent a movie folder from being a candidate.
-- Poster preference is `poster`, `folder`, `cover`, `movie`, folder-name match, then video-name match.
+- The legacy `FindPosterFile` preference remains `poster`, `folder`, `cover`, `movie`, folder-name match, then video-name match; cover-ratio inspection uses a separate Jellyfin Primary winner and does not change that fallback.
+- Cover inspection separately follows Jellyfin's Primary image candidate order, records the winning image's dimensions and ratio, and targets 2:3 with a 2% relative tolerance.
+- Automatic `Cover.Sleeve` cropping requires near-full-height panel separators and a unique barcode-like back-panel signal; uncertain layouts remain manual review items. JPEG and PNG are the only formats that generate image actions.
 
 `BuildPlan` only returns proposals. The caller validates every proposed path, blocks conflicts, assigns persistent IDs, and requires explicit user confirmation before execution.
 
-Protocol v0.3.0 defines `delete_duplicate` actions, but the current rules do not propose them. A caller handling such actions must validate both paths and independently verify the files are duplicates, including immediately before deletion. Actions within one plan item must retain their order and execute sequentially; this does not establish dependencies or transactions, and no ordering is defined across plan items.
+The video-named Sleeve branch may propose `delete_duplicate` only when the archived image's SHA-256 matches the source. The caller must validate both paths and recheck equality immediately before deletion. Actions within one plan item must retain their order and execute sequentially; this does not establish dependencies or transactions, and no ordering is defined across plan items.
 
 ## Internal rule organization
 
@@ -26,7 +28,7 @@ The package keeps its rules in the private `ruleRegistry`, built by `newRuleRegi
 Supported video and poster-image extensions are registered in `newRuleRegistry` too. Rules run in explicit slice-registration order through separate stages:
 
 1. Folder inspection sets the folder status and appends issues. Filename mismatches run before episode detection, which can override the status to `unsupported`; the missing-NFO issue is appended last.
-2. Plan generation processes root videos first, then applies the folder plan rules to each folder. Unsupported episode handling precedes filename repair, which skips unsupported folders.
+2. Plan generation processes root videos first, then applies the folder plan rules to each folder. Unsupported episode handling precedes filename repair and the cover-ratio rule, both of which skip unsupported folders.
 3. Poster selection uses its registered priority order: `poster`, `folder`, `cover`, `movie`, folder-name match, then video-name match. Unrecognized images are ignored, and ties retain the first filename in sorted order.
 
 To add or change an internal rule, register its extension or named handler in `newRuleRegistry` in the intended stage and position. Each rule stage is iterated in registration order; there is no map-based ordering. Keep the stage boundary and execution order in mind when adding a rule, and add tests for both its result and any ordering or protocol behavior it affects.

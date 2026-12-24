@@ -324,7 +324,7 @@ func TestInspectPreservesBaselineJSONShape(t *testing.T) {
 	if err := json.Unmarshal(document["movie_folders"], &folders); err != nil {
 		t.Fatalf("decode movie folder JSON: %v", err)
 	}
-	wantFolderKeys := []string{"relative_path", "video_files", "status", "issues"}
+	wantFolderKeys := []string{"relative_path", "video_files", "status", "issues", "primary_images"}
 	if len(folders) != 1 || len(folders[0]) != len(wantFolderKeys) {
 		t.Fatalf("movie folder JSON keys changed: %v", folders)
 	}

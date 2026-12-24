@@ -16,7 +16,7 @@ import (
 )
 
 const PackID = "jellyfin-movie-directory"
-const PackVersion = "1.0.0"
+const PackVersion = "1.1.0"
 const maxDirectoryEntries = 10000
 
 var episodeFilename = regexp.MustCompile(`(?i)(^|[ ._-])S[0-9]{1,2}E[0-9]{1,2}([ ._-]|$)|(^|[ ._-])[0-9]{1,2}x[0-9]{1,2}([ ._-]|$)`)
@@ -24,11 +24,12 @@ var episodeFilename = regexp.MustCompile(`(?i)(^|[ ._-])S[0-9]{1,2}E[0-9]{1,2}([
 type Module struct{}
 
 type MovieFolderPreview struct {
-	RelativePath string   `json:"relative_path"`
-	VideoFiles   []string `json:"video_files"`
-	Status       string   `json:"status"`
-	Issues       []string `json:"issues,omitempty"`
-	PosterFile   string   `json:"poster_file,omitempty"`
+	RelativePath  string                `json:"relative_path"`
+	VideoFiles    []string              `json:"video_files"`
+	Status        string                `json:"status"`
+	Issues        []string              `json:"issues,omitempty"`
+	PosterFile    string                `json:"poster_file,omitempty"`
+	PrimaryImages []PrimaryImagePreview `json:"primary_images,omitempty"`
 }
 
 type Baseline struct {
@@ -53,9 +54,10 @@ type folderInspectionContext struct {
 }
 
 type planContext struct {
-	root     string
-	baseline Baseline
-	plan     *destinationrules.Plan
+	root          string
+	baseline      Baseline
+	plan          *destinationrules.Plan
+	reservedPaths map[string]struct{}
 }
 
 type folderPlanContext struct {
@@ -79,7 +81,7 @@ type rootPlanRule struct {
 
 type folderPlanRule struct {
 	name  string
-	apply func(*folderPlanContext)
+	apply func(*folderPlanContext) error
 }
 
 type posterRule struct {
@@ -161,6 +163,7 @@ func newRuleRegistry() ruleRegistry {
 		apply: retainUnsupportedEpisodeFiles,
 	})
 	registerMovieFilenamePlanRule(&registry)
+	registerCoverImagePlanRule(&registry)
 	registry.registerPosterRule(posterRule{
 		name: "poster",
 		matches: func(stem, _ string, _ map[string]struct{}) bool {
@@ -219,6 +222,7 @@ func (Module) Metadata() destinationrules.Metadata {
 		KnownLimitations: []string{
 			"本适配包仅覆盖电影库，不覆盖连续剧、季、集目录。",
 			"当前基线是本地结构预演，不是 Jellyfin 服务端扫描结果。",
+			"Jellyfin 混合目录属性依赖服务端条目元数据；本地扫描无法精确读取，对含多个视频的目录会保守禁用无视频名前缀的 Primary 图片回退。",
 		},
 	}
 }
@@ -242,7 +246,12 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 	}
 
 	plan := destinationrules.Plan{Items: []destinationrules.PlanItem{}}
-	context := &planContext{root: root, baseline: baseline, plan: &plan}
+	context := &planContext{
+		root:          root,
+		baseline:      baseline,
+		plan:          &plan,
+		reservedPaths: make(map[string]struct{}),
+	}
 	for _, rule := range builtInRules.rootPlan {
 		rule.apply(context)
 	}
@@ -261,7 +270,9 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 		folderContext.hasValidMovieNFO = hasValidMovieNFO
 		folderContext.hasNonMovieNFO = hasNonMovieNFO
 		for _, rule := range builtInRules.folderPlan {
-			rule.apply(folderContext)
+			if err := rule.apply(folderContext); err != nil {
+				return destinationrules.Plan{}, fmt.Errorf("执行 %s 计划规则失败：%w", rule.name, err)
+			}
 		}
 	}
 
@@ -279,7 +290,7 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 		}
 	}
 	if manualCount > 0 {
-		plan.Notes = append(plan.Notes, fmt.Sprintf("%d 个项目无法安全推断修改路径，已保留为人工判断项；不会自动执行。", manualCount))
+		plan.Notes = append(plan.Notes, fmt.Sprintf("%d 个项目无法安全确定修改方案或路径，已保留为人工判断项；不会自动执行。", manualCount))
 	}
 	if unsupportedCount > 0 {
 		plan.Notes = append(plan.Notes, fmt.Sprintf("%d 个项目疑似连续剧集，不属于 Jellyfin 电影适配包，不会生成移动操作。", unsupportedCount))
@@ -289,6 +300,23 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 
 func (context *planContext) addItem(item destinationrules.PlanItem) {
 	context.plan.Items = append(context.plan.Items, item)
+}
+
+func (context *planContext) reservePath(path string) {
+	context.reservedPaths[planPathKey(path)] = struct{}{}
+}
+
+func (context *planContext) isPathReserved(path string) bool {
+	_, exists := context.reservedPaths[planPathKey(path)]
+	return exists
+}
+
+func planPathKey(path string) string {
+	clean := filepath.Clean(path)
+	if os.PathSeparator == '\\' {
+		return strings.ToLower(clean)
+	}
+	return clean
 }
 
 func (context *planContext) addMoveItem(source, proposedPath, reason, title string) {
@@ -327,9 +355,9 @@ func proposeRootVideoMoves(context *planContext) {
 	}
 }
 
-func retainUnsupportedEpisodeFiles(context *folderPlanContext) {
+func retainUnsupportedEpisodeFiles(context *folderPlanContext) error {
 	if context.folder.Status != "unsupported" {
-		return
+		return nil
 	}
 	for _, filename := range context.folder.VideoFiles {
 		source := filepath.Join(context.folderPath, filename)
@@ -340,6 +368,7 @@ func retainUnsupportedEpisodeFiles(context *folderPlanContext) {
 			Status:      destinationrules.PlanItemStatusUnsupported,
 		})
 	}
+	return nil
 }
 
 func (Module) FindPosterFile(moviePath, relativePath string, rawBaseline json.RawMessage) (string, error) {
@@ -368,18 +397,19 @@ func (Module) FindPosterFile(moviePath, relativePath string, rawBaseline json.Ra
 
 func inspectDirectory(root string) (Baseline, error) {
 	type directoryContents struct {
-		videoFiles       []string
-		posterFiles      []string
-		hasNFO           bool
-		hasValidMovieNFO bool
-		hasNonMovieNFO   bool
+		videoFiles        []string
+		posterFiles       []string
+		primaryImageFiles []primaryImageFile
+		hasNFO            bool
+		hasValidMovieNFO  bool
+		hasNonMovieNFO    bool
 	}
 	contents := make(map[string]*directoryContents)
 	baseline := Baseline{
 		ObservedAt:            time.Now().UTC().Format(time.RFC3339),
 		MovieFolders:          []MovieFolderPreview{},
 		ProjectedConsumerView: []string{},
-		Interpretation:        "这是基于目录名和视频文件名的本地契约预演，不是 Jellyfin 服务端扫描结果；媒体库类型、元数据提供方和服务端版本可能影响最终识别。",
+		Interpretation:        "这是基于目录名和视频文件名的本地契约预演，不是 Jellyfin 服务端扫描结果；媒体库类型、元数据提供方和服务端版本可能影响最终识别。Jellyfin 混合目录属性依赖服务端条目元数据，本规则对含多个视频的目录保守禁用无视频名前缀的 Primary 图片回退。",
 	}
 	entryCount := 0
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -422,7 +452,22 @@ func inspectDirectory(root string) (Baseline, error) {
 				contents[parent] = &directoryContents{}
 			}
 			contents[parent].posterFiles = append(contents[parent].posterFiles, entry.Name())
-			return nil
+		}
+		if isJellyfinPrimaryImage(entry.Name()) {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if info.Mode().IsRegular() {
+				parent := filepath.Dir(path)
+				if contents[parent] == nil {
+					contents[parent] = &directoryContents{}
+				}
+				contents[parent].primaryImageFiles = append(contents[parent].primaryImageFiles, primaryImageFile{
+					name: entry.Name(),
+					size: info.Size(),
+				})
+			}
 		}
 		if !isVideoFile(entry.Name()) {
 			return nil
@@ -474,6 +519,10 @@ func inspectDirectory(root string) (Baseline, error) {
 		}
 		sort.Strings(preview.VideoFiles)
 		preview.PosterFile = selectPosterFile(folderName, preview.VideoFiles, content.posterFiles)
+		preview.PrimaryImages, err = inspectPrimaryImages(directory, preview.VideoFiles, content.primaryImageFiles)
+		if err != nil {
+			return Baseline{}, fmt.Errorf("检查 Jellyfin Primary 图片失败：%w", err)
+		}
 		context := &folderInspectionContext{
 			folderName:       folderName,
 			videoFiles:       preview.VideoFiles,
