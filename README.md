@@ -7,8 +7,9 @@ The package implements [`github.com/gzg1984/destination-rule-protocol`](https://
 ## Current rules
 
 - Recognize the supported video extensions and inspect directories up to 10,000 entries.
-- A movie folder is a candidate when each video filename begins with the folder name and a supported delimiter (or exactly matches it).
-- A mismatch in a folder containing one video may propose a rename; multiple videos in a mismatched folder require manual review.
+- A movie folder is a candidate when each video filename begins with the folder name and a supported delimiter (or exactly matches it), unless it contains a valid movie NFO with a non-empty title.
+- Without a valid movie NFO, a mismatch in a folder containing one video may propose a rename; multiple videos in a mismatched folder require manual review.
+- Recognizable non-movie NFOs are excluded from movie filename matching; this pack does not propose whole-folder migrations for them.
 - Root-level videos may be proposed for a new folder named after the video.
 - Episode-like names are marked unsupported by this movie-only pack and are never given automatic move actions.
 - Missing NFO files are reported as issues, but do not alone prevent a movie folder from being a candidate.
@@ -18,7 +19,7 @@ The package implements [`github.com/gzg1984/destination-rule-protocol`](https://
 
 ## Internal rule organization
 
-The package keeps its rules in the private `ruleRegistry`, built by `newRuleRegistry`. This is an internal organization mechanism; callers still use the same `destination-rule-protocol` module interface and do not register modules or rules.
+The package keeps its rules in the private `ruleRegistry`, built by `newRuleRegistry`. The movie filename rule is implemented in `movie_filename_rule.go` and registered alongside the other staged rules. This is an internal organization mechanism; callers still use the same `destination-rule-protocol` module interface and do not register modules or rules.
 
 Supported video and poster-image extensions are registered in `newRuleRegistry` too. Rules run in explicit slice-registration order through separate stages:
 

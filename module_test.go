@@ -46,6 +46,113 @@ func TestInspectReportsMismatchedMovieFilename(t *testing.T) {
 	}
 }
 
+func TestValidMovieNFOExemptsFilenameMatch(t *testing.T) {
+	root := t.TempDir()
+	movieDir := filepath.Join(root, "Arrival (2016)")
+	if err := os.Mkdir(movieDir, 0755); err != nil {
+		t.Fatalf("create movie directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(movieDir, "Different Name.mkv"), []byte("video"), 0600); err != nil {
+		t.Fatalf("create movie file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(movieDir, "movie.nfo"), []byte("<movie><title>Arrival</title></movie>"), 0600); err != nil {
+		t.Fatalf("create movie NFO: %v", err)
+	}
+
+	baseline := inspectBaseline(t, root)
+	if baseline.CandidateMovieCount != 1 || baseline.MovieFolders[0].Status != "candidate" ||
+		len(baseline.MovieFolders[0].Issues) != 0 {
+		t.Fatalf("valid movie NFO should exempt the filename match: %#v", baseline.MovieFolders[0])
+	}
+	rawBaseline, err := json.Marshal(baseline)
+	if err != nil {
+		t.Fatalf("encode baseline: %v", err)
+	}
+	plan, err := (Module{}).BuildPlan(destinationrules.PlanInput{Root: root, Baseline: rawBaseline})
+	if err != nil {
+		t.Fatalf("build plan: %v", err)
+	}
+	if len(plan.Items) != 0 {
+		t.Fatalf("valid movie NFO should prevent filename repair proposals: %#v", plan.Items)
+	}
+}
+
+func TestInvalidOrMissingNFODoesNotExemptFilenameMatch(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{name: "missing"},
+		{name: "malformed", content: "<movie><title>Arrival</movie>"},
+		{name: "empty title", content: "<movie><title>  </title></movie>"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			movieDir := filepath.Join(root, "Arrival (2016)")
+			if err := os.Mkdir(movieDir, 0755); err != nil {
+				t.Fatalf("create movie directory: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(movieDir, "Different Name.mkv"), []byte("video"), 0600); err != nil {
+				t.Fatalf("create movie file: %v", err)
+			}
+			if test.content != "" {
+				if err := os.WriteFile(filepath.Join(movieDir, "movie.nfo"), []byte(test.content), 0600); err != nil {
+					t.Fatalf("create movie NFO: %v", err)
+				}
+			}
+
+			baseline := inspectBaseline(t, root)
+			if baseline.CandidateMovieCount != 0 || baseline.MovieFolders[0].Status != "review" ||
+				!strings.Contains(strings.Join(baseline.MovieFolders[0].Issues, " "), "未符合目录基名") {
+				t.Fatalf("invalid or missing NFO should retain filename matching: %#v", baseline.MovieFolders[0])
+			}
+			rawBaseline, err := json.Marshal(baseline)
+			if err != nil {
+				t.Fatalf("encode baseline: %v", err)
+			}
+			plan, err := (Module{}).BuildPlan(destinationrules.PlanInput{Root: root, Baseline: rawBaseline})
+			if err != nil {
+				t.Fatalf("build plan: %v", err)
+			}
+			if len(plan.Items) != 1 || plan.Items[0].Status != destinationrules.PlanItemStatusProposed {
+				t.Fatalf("invalid or missing NFO should retain filename repair proposals: %#v", plan.Items)
+			}
+		})
+	}
+}
+
+func TestNonMovieNFOIsNotSubjectToMovieFilenameMatching(t *testing.T) {
+	root := t.TempDir()
+	movieDir := filepath.Join(root, "Arrival (2016)")
+	if err := os.Mkdir(movieDir, 0755); err != nil {
+		t.Fatalf("create media directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(movieDir, "Different Name.mkv"), []byte("video"), 0600); err != nil {
+		t.Fatalf("create video file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(movieDir, "tvshow.nfo"), []byte("<tvshow><title>Arrival</title></tvshow>"), 0600); err != nil {
+		t.Fatalf("create non-movie NFO: %v", err)
+	}
+
+	baseline := inspectBaseline(t, root)
+	if baseline.MovieFolders[0].Status != "candidate" ||
+		strings.Contains(strings.Join(baseline.MovieFolders[0].Issues, " "), "未符合目录基名") {
+		t.Fatalf("non-movie NFO should bypass movie filename matching: %#v", baseline.MovieFolders[0])
+	}
+	rawBaseline, err := json.Marshal(baseline)
+	if err != nil {
+		t.Fatalf("encode baseline: %v", err)
+	}
+	plan, err := (Module{}).BuildPlan(destinationrules.PlanInput{Root: root, Baseline: rawBaseline})
+	if err != nil {
+		t.Fatalf("build plan: %v", err)
+	}
+	if len(plan.Items) != 0 {
+		t.Fatalf("non-movie NFO should not produce movie filename repairs: %#v", plan.Items)
+	}
+}
+
 func TestInspectExcludesEpisodeLayout(t *testing.T) {
 	root := t.TempDir()
 	seasonDir := filepath.Join(root, "Season 01")

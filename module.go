@@ -44,10 +44,12 @@ type Baseline struct {
 }
 
 type folderInspectionContext struct {
-	folderName string
-	videoFiles []string
-	hasNFO     bool
-	preview    *MovieFolderPreview
+	folderName       string
+	videoFiles       []string
+	hasNFO           bool
+	hasValidMovieNFO bool
+	hasNonMovieNFO   bool
+	preview          *MovieFolderPreview
 }
 
 type planContext struct {
@@ -57,10 +59,12 @@ type planContext struct {
 }
 
 type folderPlanContext struct {
-	planContext *planContext
-	folder      MovieFolderPreview
-	folderPath  string
-	folderName  string
+	planContext      *planContext
+	folder           MovieFolderPreview
+	folderPath       string
+	folderName       string
+	hasValidMovieNFO bool
+	hasNonMovieNFO   bool
 }
 
 type folderInspectionRule struct {
@@ -125,19 +129,7 @@ func newRuleRegistry() ruleRegistry {
 	for _, extension := range []string{".jpg", ".jpeg", ".png", ".webp"} {
 		registry.registerPosterExtension(extension)
 	}
-	registry.registerFolderInspectionRule(folderInspectionRule{
-		name: "movie-filename-match",
-		apply: func(context *folderInspectionContext) {
-			for _, video := range context.videoFiles {
-				stem := strings.TrimSuffix(video, filepath.Ext(video))
-				if !movieFilenameMatches(context.folderName, stem) {
-					context.preview.Status = "review"
-					context.preview.Issues = append(context.preview.Issues,
-						fmt.Sprintf("影片文件 %q 未符合目录基名 %q", video, context.folderName))
-				}
-			}
-		},
-	})
+	registerMovieFilenameInspectionRule(&registry)
 	registry.registerFolderInspectionRule(folderInspectionRule{
 		name: "episode-layout",
 		apply: func(context *folderInspectionContext) {
@@ -168,10 +160,7 @@ func newRuleRegistry() ruleRegistry {
 		name:  "unsupported-episode-files",
 		apply: retainUnsupportedEpisodeFiles,
 	})
-	registry.registerFolderPlanRule(folderPlanRule{
-		name:  "movie-filename-mismatch",
-		apply: proposeMovieFilenameRepairs,
-	})
+	registerMovieFilenamePlanRule(&registry)
 	registry.registerPosterRule(posterRule{
 		name: "poster",
 		matches: func(stem, _ string, _ map[string]struct{}) bool {
@@ -265,6 +254,12 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 			folderPath:  folderPath,
 			folderName:  filepath.Base(folderPath),
 		}
+		hasValidMovieNFO, hasNonMovieNFO, err := directoryNFOStatus(folderPath)
+		if err != nil {
+			return destinationrules.Plan{}, fmt.Errorf("读取电影目录 NFO 失败：%w", err)
+		}
+		folderContext.hasValidMovieNFO = hasValidMovieNFO
+		folderContext.hasNonMovieNFO = hasNonMovieNFO
 		for _, rule := range builtInRules.folderPlan {
 			rule.apply(folderContext)
 		}
@@ -347,31 +342,6 @@ func retainUnsupportedEpisodeFiles(context *folderPlanContext) {
 	}
 }
 
-func proposeMovieFilenameRepairs(context *folderPlanContext) {
-	if context.folder.Status == "unsupported" {
-		return
-	}
-	for _, filename := range context.folder.VideoFiles {
-		stem := strings.TrimSuffix(filename, filepath.Ext(filename))
-		if movieFilenameMatches(context.folderName, stem) {
-			continue
-		}
-		source := filepath.Join(context.folderPath, filename)
-		reason := fmt.Sprintf("影片名与父目录基名不一致；Jellyfin 电影目录约定要求文件名以 %q 为基名。", context.folderName)
-		if len(context.folder.VideoFiles) != 1 {
-			context.planContext.addItem(destinationrules.PlanItem{
-				Source:      source,
-				CurrentPath: source,
-				Reason:      reason + "同目录包含多个视频，无法安全推断版本命名，需人工判断。",
-				Status:      destinationrules.PlanItemStatusManual,
-			})
-			continue
-		}
-		proposedPath := filepath.Join(context.folderPath, context.folderName+filepath.Ext(filename))
-		context.planContext.addMoveItem(source, proposedPath, reason, "修正影片文件名")
-	}
-}
-
 func (Module) FindPosterFile(moviePath, relativePath string, rawBaseline json.RawMessage) (string, error) {
 	cleanRelativePath := filepath.Clean(filepath.FromSlash(relativePath))
 	if filepath.IsAbs(cleanRelativePath) || cleanRelativePath == "." || cleanRelativePath == ".." ||
@@ -398,9 +368,11 @@ func (Module) FindPosterFile(moviePath, relativePath string, rawBaseline json.Ra
 
 func inspectDirectory(root string) (Baseline, error) {
 	type directoryContents struct {
-		videoFiles  []string
-		posterFiles []string
-		hasNFO      bool
+		videoFiles       []string
+		posterFiles      []string
+		hasNFO           bool
+		hasValidMovieNFO bool
+		hasNonMovieNFO   bool
 	}
 	contents := make(map[string]*directoryContents)
 	baseline := Baseline{
@@ -432,6 +404,16 @@ func inspectDirectory(root string) (Baseline, error) {
 				contents[parent] = &directoryContents{}
 			}
 			contents[parent].hasNFO = true
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			nfo, parseable := parseNFO(data)
+			if parseable && nfo.XMLName.Local == "movie" && strings.TrimSpace(nfo.Title) != "" {
+				contents[parent].hasValidMovieNFO = true
+			} else if parseable && nfo.XMLName.Local != "movie" {
+				contents[parent].hasNonMovieNFO = true
+			}
 			return nil
 		}
 		if isSupportedPosterImage(entry.Name()) {
@@ -493,10 +475,12 @@ func inspectDirectory(root string) (Baseline, error) {
 		sort.Strings(preview.VideoFiles)
 		preview.PosterFile = selectPosterFile(folderName, preview.VideoFiles, content.posterFiles)
 		context := &folderInspectionContext{
-			folderName: folderName,
-			videoFiles: preview.VideoFiles,
-			hasNFO:     content.hasNFO,
-			preview:    &preview,
+			folderName:       folderName,
+			videoFiles:       preview.VideoFiles,
+			hasNFO:           content.hasNFO,
+			hasValidMovieNFO: content.hasValidMovieNFO,
+			hasNonMovieNFO:   content.hasNonMovieNFO,
+			preview:          &preview,
 		}
 		for _, rule := range builtInRules.folderInspection {
 			rule.apply(context)
@@ -588,18 +572,4 @@ func findPosterFile(moviePath string, folder MovieFolderPreview) (string, error)
 		}
 	}
 	return selectPosterFile(filepath.Base(moviePath), folder.VideoFiles, imageFiles), nil
-}
-
-func movieFilenameMatches(folderName, videoStem string) bool {
-	if videoStem == folderName {
-		return true
-	}
-	if !strings.HasPrefix(videoStem, folderName) {
-		return false
-	}
-	suffix := strings.TrimLeft(videoStem[len(folderName):], " ")
-	if suffix == "" {
-		return false
-	}
-	return strings.ContainsRune("-._[", rune(suffix[0]))
 }
