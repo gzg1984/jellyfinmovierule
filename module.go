@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"filehome/destinationrules"
+	destinationrules "github.com/gzg1984/destination-rule-protocol"
 )
 
 const PackID = "jellyfin-movie-directory"
@@ -91,9 +91,9 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 			CurrentPath:  source,
 			ProposedPath: proposedPath,
 			Reason:       reason,
-			Status:       "proposed",
+			Status:       destinationrules.PlanItemStatusProposed,
 			Actions: []destinationrules.Action{{
-				Type:        "move",
+				Type:        destinationrules.ActionTypeMove,
 				Title:       title,
 				Details:     reason,
 				Source:      source,
@@ -110,7 +110,7 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 				Source:      source,
 				CurrentPath: source,
 				Reason:      "根目录视频疑似为连续剧集；电影适配包不自动修改。",
-				Status:      "unsupported",
+				Status:      destinationrules.PlanItemStatusUnsupported,
 			})
 			continue
 		}
@@ -129,7 +129,7 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 					Source:      source,
 					CurrentPath: source,
 					Reason:      "检测到疑似连续剧集命名；电影适配包不自动修改季集结构。",
-					Status:      "unsupported",
+					Status:      destinationrules.PlanItemStatusUnsupported,
 				})
 			}
 			continue
@@ -146,7 +146,7 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 					Source:      source,
 					CurrentPath: source,
 					Reason:      reason + "同目录包含多个视频，无法安全推断版本命名，需人工判断。",
-					Status:      "manual",
+					Status:      destinationrules.PlanItemStatusManual,
 				})
 				continue
 			}
@@ -162,9 +162,9 @@ func (Module) BuildPlan(input destinationrules.PlanInput) (destinationrules.Plan
 	unsupportedCount := 0
 	for _, item := range plan.Items {
 		switch item.Status {
-		case "manual":
+		case destinationrules.PlanItemStatusManual:
 			manualCount++
-		case "unsupported":
+		case destinationrules.PlanItemStatusUnsupported:
 			unsupportedCount++
 		}
 	}

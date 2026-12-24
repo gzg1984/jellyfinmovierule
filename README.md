@@ -2,7 +2,7 @@
 
 This package implements the `jellyfin-movie-directory` target constraints. It owns the local directory inspection rules, movie-layout checks, proposed file actions, and Jellyfin-specific poster selection. It does not persist data or perform file moves.
 
-The package implements the shared protocol documented in [`../README.md`](../README.md). Its baseline JSON preserves the public `Destination.baseline` shape consumed by the current UI.
+The package implements [`github.com/gzg1984/destination-rule-protocol`](https://github.com/gzg1984/destination-rule-protocol). Its baseline JSON preserves the public `Destination.baseline` shape consumed by the current UI.
 
 ## Current rules
 

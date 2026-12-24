@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"filehome/destinationrules"
+	destinationrules "github.com/gzg1984/destination-rule-protocol"
 )
 
 func inspectBaseline(t *testing.T, root string) Baseline {
@@ -85,8 +85,8 @@ func TestBuildPlanReturnsProposalsWithoutChangingFiles(t *testing.T) {
 	}
 	var hasMove, hasUnsupported bool
 	for _, item := range plan.Items {
-		hasMove = hasMove || len(item.Actions) == 1 && item.Actions[0].Type == "move"
-		hasUnsupported = hasUnsupported || item.Status == "unsupported"
+		hasMove = hasMove || len(item.Actions) == 1 && item.Actions[0].Type == destinationrules.ActionTypeMove
+		hasUnsupported = hasUnsupported || item.Status == destinationrules.PlanItemStatusUnsupported
 	}
 	if len(plan.Items) != 2 || !hasMove || !hasUnsupported {
 		t.Fatalf("unexpected proposed plan: %#v", plan)
