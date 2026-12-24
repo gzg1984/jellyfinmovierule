@@ -2,7 +2,7 @@
 
 This package implements the `jellyfin-movie-directory` target constraints. It owns the local directory inspection rules, movie-layout checks, proposed file actions, and Jellyfin-specific poster selection. It does not persist data or perform file moves.
 
-The package implements [`github.com/gzg1984/destination-rule-protocol`](https://github.com/gzg1984/destination-rule-protocol). Its baseline JSON preserves the public `Destination.baseline` shape consumed by the current UI.
+The package implements [`github.com/gzg1984/destination-rule-protocol`](https://github.com/gzg1984/destination-rule-protocol) v0.3.0. Its baseline JSON preserves the public `Destination.baseline` shape consumed by the current UI.
 
 ## Current rules
 
@@ -16,6 +16,8 @@ The package implements [`github.com/gzg1984/destination-rule-protocol`](https://
 - Poster preference is `poster`, `folder`, `cover`, `movie`, folder-name match, then video-name match.
 
 `BuildPlan` only returns proposals. The caller validates every proposed path, blocks conflicts, assigns persistent IDs, and requires explicit user confirmation before execution.
+
+Protocol v0.3.0 defines `delete_duplicate` actions, but the current rules do not propose them. A caller handling such actions must validate both paths and independently verify the files are duplicates, including immediately before deletion. Actions within one plan item must retain their order and execute sequentially; this does not establish dependencies or transactions, and no ordering is defined across plan items.
 
 ## Internal rule organization
 
